@@ -29,7 +29,7 @@ A Django-based REST API that computes the most cost-effective fuel stops for a r
                                   │
                     ┌─────────────▼──────────────┐
                     │      MapRenderer            │
-                    │  (Folium interactive map)   │
+                    │  (Folium map → Saved to disk)│
                     │  External calls: 0          │
                     └─────────────────────────────┘
 ```
@@ -111,7 +111,7 @@ Then open **http://127.0.0.1:8000/api/docs** for the interactive Swagger UI.
       "mile_marker": 288.8
     }
   ],
-  "map_html": "<div>...</div>"
+  "map_url": "http://127.0.0.1:8000/api/v1/map/..."
 }
 ```
 

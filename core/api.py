@@ -1,16 +1,21 @@
 """
-API layer — Django Ninja router for the Fuel Route Optimizer.
+API layer -- Django Ninja router for the Fuel Route Optimizer.
 
 Endpoints:
-    POST /api/v1/optimize   → compute optimal fuel route
-    GET  /api/v1/health      → health check
+    POST /api/v1/optimize    - compute optimal fuel route (JSON)
+    GET  /api/v1/map         - view the last computed route as an interactive map
+    GET  /api/v1/health      - health check
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import time
 
+from django.conf import settings
+from django.http import HttpResponse
 from ninja import NinjaAPI, Schema
 from pydantic import Field
 
@@ -34,8 +39,12 @@ api = NinjaAPI(
     ),
 )
 
+# Directory to store generated map HTML files
+MAP_DIR = os.path.join(settings.BASE_DIR, "generated_maps")
+os.makedirs(MAP_DIR, exist_ok=True)
 
-# ── Schemas ───────────────────────────────────────────────────────────────────
+
+# -- Schemas ---------------------------------------------------------------
 
 class RouteRequest(Schema):
     start: str = Field(..., description="Start location (e.g. 'Los Angeles, CA')")
@@ -60,7 +69,7 @@ class RouteResponse(Schema):
     total_gallons: float
     num_stops: int
     fuel_stops: list[FuelStopOut]
-    map_html: str = Field("", description="Interactive HTML map of the route")
+    map_url: str = Field("", description="URL to view the interactive route map in a browser")
 
 
 class HealthResponse(Schema):
@@ -72,7 +81,7 @@ class ErrorResponse(Schema):
     detail: str
 
 
-# ── Endpoints ─────────────────────────────────────────────────────────────────
+# -- Endpoints -------------------------------------------------------------
 
 @api.post(
     "/v1/optimize",
@@ -82,10 +91,10 @@ class ErrorResponse(Schema):
 def optimize_route(request, payload: RouteRequest):
     """
     Main endpoint.  Flow:
-      1. Geocode start + finish, fetch driving route (OSRM — 1 call)
-      2. Find fuel stations along the route (KDTree — 0 calls)
+      1. Geocode start + finish, fetch driving route (OSRM - 1 call)
+      2. Find fuel stations along the route (KDTree - 0 calls)
       3. Run greedy optimization algorithm (0 calls)
-      4. Render interactive map (0 calls)
+      4. Render interactive map and save to disk (0 calls)
     Total external API calls: 3 (2 geocode + 1 route)
     """
     t0 = time.perf_counter()
@@ -103,7 +112,7 @@ def optimize_route(request, payload: RouteRequest):
         total_cost = sum(s.cost for s in stops)
         total_gallons = sum(s.gallons_to_add for s in stops)
 
-        # 4. Map
+        # 4. Map -- render and save to a file
         result = OptimizationResult(
             total_distance_miles=round(route.distance_miles, 1),
             total_fuel_cost=round(total_cost, 2),
@@ -113,7 +122,19 @@ def optimize_route(request, payload: RouteRequest):
             start_coords=route.start_coords,
             end_coords=route.end_coords,
         )
-        result.map_html = MapRenderer.render(result)
+        map_html = MapRenderer.render(result)
+
+        # Save map to a file with a deterministic name
+        route_key = f"{payload.start}|{payload.finish}".lower()
+        map_id = hashlib.md5(route_key.encode()).hexdigest()[:12]
+        map_path = os.path.join(MAP_DIR, f"{map_id}.html")
+        with open(map_path, "w", encoding="utf-8") as f:
+            f.write(map_html)
+
+        # Build the map URL
+        host = request.get_host()
+        scheme = "https" if request.is_secure() else "http"
+        map_url = f"{scheme}://{host}/api/v1/map/{map_id}"
 
         elapsed = time.perf_counter() - t0
         logger.info("Request completed in %.2fs", elapsed)
@@ -137,7 +158,7 @@ def optimize_route(request, payload: RouteRequest):
                 )
                 for s in stops
             ],
-            map_html=result.map_html,
+            map_url=map_url,
         )
 
     except ValueError as e:
@@ -145,6 +166,26 @@ def optimize_route(request, payload: RouteRequest):
     except Exception as e:
         logger.exception("Unhandled error")
         return 500, ErrorResponse(detail=str(e))
+
+
+@api.get(
+    "/v1/map/{map_id}",
+    summary="View route map",
+    response={404: ErrorResponse},
+)
+def view_map(request, map_id: str):
+    """
+    Returns the interactive HTML map for a previously computed route.
+    Open this URL in a browser to see the map.
+    """
+    map_path = os.path.join(MAP_DIR, f"{map_id}.html")
+    if not os.path.exists(map_path):
+        return 404, ErrorResponse(detail="Map not found. Run /v1/optimize first.")
+
+    with open(map_path, "r", encoding="utf-8") as f:
+        html = f.read()
+
+    return HttpResponse(html, content_type="text/html")
 
 
 @api.get("/v1/health", response=HealthResponse, summary="Health check")

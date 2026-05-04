@@ -1,0 +1,8 @@
+django>=5.0,<7.0
+django-ninja>=1.0,<2.0
+geopy>=2.4,<3.0
+requests>=2.30,<3.0
+python-dotenv>=0.16,<2.0
+polyline>=2.0,<3.0
+folium>=0.17,<1.0
+scipy>=1.12,<2.0
